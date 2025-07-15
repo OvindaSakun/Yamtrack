@@ -10,7 +10,7 @@ from django.core.management import execute_from_command_line
 def main():
     """Run administrative tasks."""
     if "test" in sys.argv:
-        os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.test_settings")
+        os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.test_settings") # Refactoring planned
     else:
         os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
 

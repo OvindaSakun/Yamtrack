@@ -12,15 +12,12 @@ Yamtrack is a self hosted media tracker for movies, tv shows, anime, manga, vide
 
 <!-- --8<-- [end:docs-index-intro] -->
 
-## 📚 Documentation
-
-The full documentation is available at [fuzzygrim.github.io/Yamtrack](https://fuzzygrim.github.io/Yamtrack/).
 
 <!-- --8<-- [start:docs-index-body] -->
 
 ## 🚀 Demo
 
-You can try the app at [yamtrack.fuzzygrim.com](https://yamtrack.fuzzygrim.com) using the username `demo` and password `demo`.
+You can try the app at [] using the username `demo` and password `demo`.
 
 ## ✨ Features
 
@@ -74,37 +71,3 @@ docker compose up -d
 ```
 
 The default Compose file uses SQLite, which is enough for most personal installs. For full SQLite, PostgreSQL, and reverse proxy setup instructions, see the [Setup documentation](https://fuzzygrim.github.io/Yamtrack/release/setup/).
-
-## 💻 Development
-
-Development instructions are available in the [Development documentation](https://fuzzygrim.github.io/Yamtrack/release/development/).
-
-## 💪 Support the Project
-
-There are many ways you can support Yamtrack's development:
-
-### ⭐ Star the Project
-
-The simplest way to show your support is to star the repository on GitHub. It helps increase visibility and shows appreciation for the work.
-
-### 🐛 Bug Reports
-
-Found a bug? Open an [issue](https://github.com/FuzzyGrim/Yamtrack/issues) on GitHub with detailed steps to reproduce it. Quality bug reports are incredibly valuable for improving stability.
-
-### 💡 Feature Suggestions
-
-Have ideas for new features? Share them through [GitHub issues](https://github.com/FuzzyGrim/Yamtrack/issues). Your feedback helps shape the future of Yamtrack.
-
-### 🧪 Contributing
-
-Pull requests are welcome! Whether it's fixing typos, improving documentation, or adding new features, your contributions help make Yamtrack better for everyone.
-
-### 🌍 Translations
-
-Help translate Yamtrack into your language on [Crowdin](https://crowdin.com/project/yamtrack), no coding required. See the [localization guide](https://fuzzygrim.github.io/Yamtrack/dev/localization/) for how translations work and how to request a new language.
-
-### ☕ Donate
-
-If you'd like to support the project financially:
-
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/fuzzygrim)
