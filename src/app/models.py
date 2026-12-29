@@ -36,6 +36,9 @@ from app.mixins import CalendarTriggerMixin
 
 logger = logging.getLogger(__name__)
 
+# Season number used by providers for specials
+SPECIALS_SEASON_NUMBER = 0
+
 
 class Sources(models.TextChoices):
     """Choices for the source of the item."""
@@ -226,17 +229,36 @@ class MediaManager(models.Manager):
         """Return list of historical model names."""
         return [f"historical{media_type}" for media_type in MediaTypes.values]
 
-    def get_media_list(self, user, media_type, status_filter, sort_filter, search=None):
-        """Get media list based on filters, sorting and search."""
+    def get_media_list(
+        self,
+        user,
+        media_type,
+        status_filter,
+        sort_filter,
+        search=None,
+        *,
+        search_notes=True,
+    ):
+        """Get media list based on filters, sorting and search.
+
+        Notes are private, so pass search_notes=False when the list is shown to
+        someone other than its owner.
+        """
         model = apps.get_model(app_label="app", model_name=media_type)
         queryset = model.objects.filter(user=user.id)
+
+        # Hidden specials stay tracked and remain reachable from the show details page
+        if media_type == MediaTypes.SEASON.value and not user.include_specials:
+            queryset = queryset.exclude(item__season_number=SPECIALS_SEASON_NUMBER)
 
         if status_filter != users.models.MediaStatusChoices.ALL:
             queryset = queryset.filter(status=status_filter)
 
         if search:
             search_filter = Q(item__title__icontains=search)
-            if any(field.name == "notes" for field in model._meta.get_fields()):
+            if search_notes and any(
+                field.name == "notes" for field in model._meta.get_fields()
+            ):
                 search_filter |= Q(notes__icontains=search)
             queryset = queryset.filter(search_filter)
 
@@ -308,7 +330,9 @@ class MediaManager(models.Manager):
             queryset = queryset.annotate(
                 calculated_start_date=models.Min(
                     "seasons__episodes__end_date",
-                    filter=models.Q(seasons__item__season_number__gt=0),
+                    filter=models.Q(
+                        seasons__item__season_number__gt=SPECIALS_SEASON_NUMBER
+                    ),
                 ),
             )
             return queryset.order_by(
@@ -321,7 +345,9 @@ class MediaManager(models.Manager):
             queryset = queryset.annotate(
                 calculated_end_date=models.Max(
                     "seasons__episodes__end_date",
-                    filter=models.Q(seasons__item__season_number__gt=0),
+                    filter=models.Q(
+                        seasons__item__season_number__gt=SPECIALS_SEASON_NUMBER
+                    ),
                 ),
             )
             return queryset.order_by(
@@ -330,12 +356,14 @@ class MediaManager(models.Manager):
             )
 
         if sort_filter == "progress":
-            # Annotate with the sum of episodes watched (excluding season 0)
+            # Annotate with the sum of episodes watched (excluding specials)
             queryset = queryset.annotate(
-                # Count episodes in regular seasons (season_number > 0)
+                # Count episodes in regular seasons
                 calculated_progress=models.Count(
                     "seasons__episodes",
-                    filter=models.Q(seasons__item__season_number__gt=0),
+                    filter=models.Q(
+                        seasons__item__season_number__gt=SPECIALS_SEASON_NUMBER
+                    ),
                 ),
             )
             return queryset.order_by(
@@ -575,7 +603,7 @@ class MediaManager(models.Manager):
             item__media_id__in=[tv.item.media_id for tv in tv_list],
             item__source=tv_list[0].item.source if tv_list else None,
             item__media_type=MediaTypes.SEASON.value,
-            item__season_number__gt=0,
+            item__season_number__gt=SPECIALS_SEASON_NUMBER,
             datetime__lte=current_datetime,
             content_number__isnull=False,
         ).select_related("item")
@@ -742,6 +770,110 @@ class MediaManager(models.Manager):
 
         return queryset
 
+    def get_serie_seasons(
+        self,
+        user,
+        media_id,
+        source,
+        season_numbers=None,
+    ):
+        """Return tracked season consumptions for a show."""
+        queryset = Season.objects.filter(
+            item__media_type=MediaTypes.SEASON.value,
+            item__source=source,
+            item__media_id=media_id,
+            user=user,
+        )
+
+        if season_numbers is not None:
+            season_numbers = [number for number in season_numbers if number is not None]
+            if not season_numbers:
+                return queryset.none()
+            queryset = queryset.filter(item__season_number__in=season_numbers)
+
+        queryset = self._apply_prefetch_related(
+            queryset.select_related("item"),
+            MediaTypes.SEASON.value,
+        )
+        self.annotate_max_progress(queryset, MediaTypes.SEASON.value)
+
+        return queryset
+
+    def get_serie_season_lists_by_number(self, user, tracked_seasons):
+        """Return a dictionary mapping season numbers to their list memberships."""
+        tracked_seasons = list(tracked_seasons)
+        if user is None or not tracked_seasons:
+            return {}
+
+        custom_list_item_model = apps.get_model(
+            app_label="lists",
+            model_name="customlistitem",
+        )
+        lists_by_item_id = custom_list_item_model.objects.get_user_item_lists_map(
+            user,
+            [tracked.item_id for tracked in tracked_seasons],
+        )
+
+        lists_by_number = {}
+        for tracked in tracked_seasons:
+            season_number = getattr(tracked.item, "season_number", None)
+            if season_number is None:
+                continue
+            lists_by_number[season_number] = lists_by_item_id.get(tracked.item_id, [])
+
+        return lists_by_number
+
+    def get_season_episodes(
+        self,
+        user,
+        media_id,
+        source,
+        season_number=None,
+        episode_numbers=None,
+    ):
+        """Return tracked episode consumptions for a show."""
+        queryset = self.filter_media_prefetch(
+            user,
+            media_id,
+            MediaTypes.EPISODE.value,
+            source,
+            season_number=season_number,
+        )
+
+        if episode_numbers is not None:
+            episode_numbers = [
+                number for number in episode_numbers if number is not None
+            ]
+            if not episode_numbers:
+                return queryset.none()
+            queryset = queryset.filter(item__episode_number__in=episode_numbers)
+
+        return queryset
+
+    def get_season_episode_lists_by_number(self, user, tracked_episodes):
+        """Return a dictionary mapping episode numbers to their list memberships."""
+        tracked_episodes = list(tracked_episodes)
+        if user is None or not tracked_episodes:
+            return {}
+
+        custom_list_item_model = apps.get_model(
+            app_label="lists",
+            model_name="customlistitem",
+        )
+        lists_by_item_id = custom_list_item_model.objects.get_user_item_lists_map(
+            user,
+            [tracked.item_id for tracked in tracked_episodes],
+        )
+
+        lists_by_number = {}
+        for tracked in tracked_episodes:
+            episode_number = getattr(tracked.item, "episode_number", None)
+            if episode_number is None:
+                continue
+            lists_by_number[episode_number] = lists_by_item_id.get(tracked.item_id, [])
+
+        return lists_by_number
+
     def _filter_media_params(
         self,
         media_type,
@@ -762,8 +894,10 @@ class MediaManager(models.Manager):
             params["item__season_number"] = season_number
             params["user"] = user
         elif media_type == MediaTypes.EPISODE.value:
-            params["item__season_number"] = season_number
-            params["item__episode_number"] = episode_number
+            if season_number is not None:
+                params["item__season_number"] = season_number
+            if episode_number is not None:
+                params["item__episode_number"] = episode_number
             params["related_season__user"] = user
         else:
             params["user"] = user
@@ -996,11 +1130,19 @@ class TV(Media):
 
             elif (
                 self.status == Status.IN_PROGRESS.value
-                and not self.seasons.filter(status=Status.IN_PROGRESS.value).exists()
+                and not self._seasons_counting_towards_show()
+                .filter(status=Status.IN_PROGRESS.value)
+                .exists()
             ):
                 self._start_next_available_season()
 
             self.item.fetch_releases(delay=True)
+
+    def _seasons_counting_towards_show(self):
+        """Return the seasons whose status can change the status of the show."""
+        if self.user.include_specials:
+            return self.seasons.all()
+        return self.seasons.exclude(item__season_number=SPECIALS_SEASON_NUMBER)
 
     @property
     def progress(self):
@@ -1008,7 +1150,7 @@ class TV(Media):
         return sum(
             season.progress
             for season in self.seasons.all()
-            if season.item.season_number != 0
+            if season.item.season_number != SPECIALS_SEASON_NUMBER
         )
 
     @property
@@ -1021,7 +1163,8 @@ class TV(Media):
                 "end_date": episode.end_date,
             }
             for season in self.seasons.all()
-            if hasattr(season, "episodes") and season.item.season_number != 0
+            if hasattr(season, "episodes")
+            and season.item.season_number != SPECIALS_SEASON_NUMBER
             for episode in season.episodes.all()
             if episode.end_date is not None
         ]
@@ -1042,7 +1185,8 @@ class TV(Media):
         dates = [
             season.progressed_at
             for season in self.seasons.all()
-            if season.progressed_at and season.item.season_number != 0
+            if season.progressed_at
+            and season.item.season_number != SPECIALS_SEASON_NUMBER
         ]
         return max(dates) if dates else None
 
@@ -1052,7 +1196,7 @@ class TV(Media):
         dates = [
             season.start_date
             for season in self.seasons.all()
-            if season.start_date and season.item.season_number != 0
+            if season.start_date and season.item.season_number != SPECIALS_SEASON_NUMBER
         ]
         return min(dates) if dates else None
 
@@ -1062,7 +1206,7 @@ class TV(Media):
         dates = [
             season.end_date
             for season in self.seasons.all()
-            if season.end_date and season.item.season_number != 0
+            if season.end_date and season.item.season_number != SPECIALS_SEASON_NUMBER
         ]
         return max(dates) if dates else None
 
@@ -1087,7 +1231,7 @@ class TV(Media):
         season_numbers = [
             season["season_number"]
             for season in tv_metadata["related"]["seasons"]
-            if season["season_number"] != 0
+            if season["season_number"] != SPECIALS_SEASON_NUMBER
         ]
         tv_with_seasons_metadata = providers.services.get_media_metadata(
             "tv_with_seasons",
@@ -1188,7 +1332,11 @@ class TV(Media):
             )
 
     def _mark_in_progress_seasons_as_dropped(self):
-        """Mark all in-progress seasons as dropped."""
+        """Mark all in-progress seasons as dropped.
+
+        Specials are dropped too, even when the user excludes them, so that a
+        dropped show never keeps a hidden season in progress.
+        """
         in_progress_seasons = list(
             self.seasons.filter(status=Status.IN_PROGRESS.value),
         )
@@ -1205,10 +1353,10 @@ class TV(Media):
 
     def _start_next_available_season(
         self,
-        min_season_number=0,
+        min_season_number=SPECIALS_SEASON_NUMBER,
     ):
         """Find the next available season to watch and set it to in-progress."""
-        min_season_number = int(min_season_number or 0)
+        min_season_number = int(min_season_number or SPECIALS_SEASON_NUMBER)
         current_date = timezone.localdate()
         existing_seasons = {
             season.item.season_number: season
@@ -1312,7 +1460,7 @@ class TV(Media):
 
         incomplete_seasons_exist = (
             self.seasons.filter(
-                item__season_number__gt=0,
+                item__season_number__gt=SPECIALS_SEASON_NUMBER,
             )
             .exclude(
                 status=Status.COMPLETED.value,
@@ -1421,9 +1569,10 @@ class Season(Media):
                     )
 
                 if target_status == Status.COMPLETED.value:
-                    self.related_tv._handle_completed_season(
-                        self.item.season_number,
-                    )
+                    if self.counts_towards_show:
+                        self.related_tv._handle_completed_season(
+                            self.item.season_number,
+                        )
                 else:
                     self.status = target_status
                     bulk_update_with_history(
@@ -1439,7 +1588,10 @@ class Season(Media):
                         level=UserMessageLevel.WARNING,
                     )
 
-                    if self.related_tv.status != Status.IN_PROGRESS.value:
+                    if (
+                        self.counts_towards_show
+                        and self.related_tv.status != Status.IN_PROGRESS.value
+                    ):
                         self.related_tv.status = Status.IN_PROGRESS.value
                         bulk_update_with_history(
                             [self.related_tv],
@@ -1450,7 +1602,7 @@ class Season(Media):
             elif (
                 self.status == Status.DROPPED.value
                 and self.related_tv.status != Status.DROPPED.value
-                and self.item.season_number != 0
+                and not self.is_special
             ):
                 self.related_tv.status = Status.DROPPED.value
                 bulk_update_with_history(
@@ -1460,7 +1612,8 @@ class Season(Media):
                 )
 
             elif (
-                self.status == Status.IN_PROGRESS.value
+                self.counts_towards_show
+                and self.status == Status.IN_PROGRESS.value
                 and self.related_tv.status != Status.IN_PROGRESS.value
             ):
                 self.related_tv.status = Status.IN_PROGRESS.value
@@ -1471,6 +1624,20 @@ class Season(Media):
                 )
 
             self.item.fetch_releases(delay=True)
+
+    @property
+    def is_special(self):
+        """Return True when the season holds specials."""
+        return self.item.season_number == SPECIALS_SEASON_NUMBER
+
+    @property
+    def counts_towards_show(self):
+        """Return True when the season status can change the status of its show.
+
+        Users who exclude specials treat them as extra content, so watching
+        them never reopens or completes the show.
+        """
+        return not self.is_special or self.user.include_specials
 
     def _get_latest_watched_episode_number(self):
         """Return the highest watched episode number for the season."""
@@ -1595,7 +1762,7 @@ class Season(Media):
             logger.info("No more episodes to watch.")
 
     def watch(self, episode_number, end_date, notes=""):
-        """Create or add a repeat to an episode of the season."""
+        """Create or add a repeat to an episode of the season, and return it."""
         item = self.get_episode_item(episode_number)
 
         episode = Episode.objects.create(
@@ -1608,6 +1775,7 @@ class Season(Media):
             "%s created successfully.",
             episode,
         )
+        return episode
 
     def decrease_progress(self):
         """Unwatch the current episode of the season."""
@@ -1843,6 +2011,9 @@ class Episode(models.Model):
                 fields=["status"],
             )
 
+        if not self.related_season.counts_towards_show:
+            return
+
         if season_just_completed:
             self.related_season.related_tv._handle_completed_season(season_number)
         elif (
@@ -1884,7 +2055,8 @@ class Episode(models.Model):
             )
 
         if (
-            season.status != Status.COMPLETED.value
+            season.counts_towards_show
+            and season.status != Status.COMPLETED.value
             and tv.status == Status.COMPLETED.value
         ):
             tv.status = Status.IN_PROGRESS.value
